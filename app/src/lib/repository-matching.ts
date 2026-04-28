@@ -1,5 +1,6 @@
 import * as URL from 'url'
 import * as Path from 'path'
+import { realpath } from 'fs/promises'
 
 import { CloningRepository } from '../models/cloning-repository'
 import { Repository } from '../models/repository'
@@ -9,6 +10,10 @@ import { getHTMLURL } from './api'
 import { parseRemote, parseRepositoryIdentifier } from './remote-parsing'
 import { caseInsensitiveEquals } from './compare'
 import { GitHubRepository } from '../models/github-repository'
+import {
+  isRepositoryWithGitHubRepository,
+  RepositoryWithGitHubRepository,
+} from '../models/repository'
 
 export interface IMatchedGitHubRepository {
   /**
@@ -146,4 +151,94 @@ export function urlsMatch(url1: string, url2: string) {
     firstIdentifier.owner === secondIdentifier.owner &&
     firstIdentifier.name === secondIdentifier.name
   )
+}
+
+export type RepositoryMatchType = 'origin' | 'upstream' | 'none'
+
+export interface IRepositoryMatchResult {
+  readonly repository: RepositoryWithGitHubRepository
+  readonly matchType: RepositoryMatchType
+}
+
+export function getRepositoryMatchType(
+  repo: Repository | CloningRepository,
+  url: string
+): RepositoryMatchType {
+  if (repo instanceof Repository && isRepositoryWithGitHubRepository(repo)) {
+    const originRepoUrl = repo.gitHubRepository.htmlURL
+    const upstreamRepoUrl = repo.gitHubRepository.parent?.htmlURL ?? null
+
+    if (originRepoUrl !== null && urlsMatch(originRepoUrl, url)) {
+      return 'origin'
+    }
+
+    if (upstreamRepoUrl !== null && urlsMatch(upstreamRepoUrl, url)) {
+      return 'upstream'
+    }
+  }
+
+  return 'none'
+}
+
+export function findRepositoryByUrl<
+  T extends Repository | CloningRepository
+>(repos: ReadonlyArray<T>, url: string): T | undefined {
+  const matches: Array<{ repo: T; matchType: RepositoryMatchType }> = []
+
+  for (const repo of repos) {
+    const matchType = getRepositoryMatchType(repo, url)
+    if (matchType !== 'none') {
+      matches.push({ repo, matchType })
+    }
+  }
+
+  if (matches.length === 0) {
+    return undefined
+  }
+
+  const originMatches = matches.filter(m => m.matchType === 'origin')
+  if (originMatches.length === 1) {
+    return originMatches[0].repo
+  }
+
+  if (originMatches.length > 1) {
+    return undefined
+  }
+
+  const upstreamMatches = matches.filter(m => m.matchType === 'upstream')
+  if (upstreamMatches.length === 1) {
+    return upstreamMatches[0].repo
+  }
+
+  return undefined
+}
+
+export async function matchExistingRepositoryByRealPath<
+  T extends Repository | CloningRepository
+>(repos: ReadonlyArray<T>, path: string): Promise<T | undefined> {
+  try {
+    const realPath = await realpath(path)
+
+    for (const repo of repos) {
+      try {
+        const repoRealPath = await realpath(repo.path)
+        if (pathsEqual(repoRealPath, realPath)) {
+          return repo
+        }
+      } catch {
+        continue
+      }
+    }
+  } catch {
+  }
+
+  return undefined
+}
+
+function pathsEqual(path1: string, path2: string): boolean {
+  const normalize = __WIN32__
+    ? (p: string) => Path.normalize(p).toLowerCase()
+    : (p: string) => Path.normalize(p)
+
+  return normalize(path1) === normalize(path2)
 }

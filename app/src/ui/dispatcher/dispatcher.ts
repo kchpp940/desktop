@@ -45,7 +45,8 @@ import {
 } from '../../lib/parse-app-url'
 import {
   matchExistingRepository,
-  urlsMatch,
+  findRepositoryByUrl,
+  getRepositoryMatchType,
 } from '../../lib/repository-matching'
 import { Shell } from '../../lib/shells'
 import { ILaunchStats, StatsStore } from '../../lib/stats'
@@ -1769,16 +1770,20 @@ export class Dispatcher {
       return null
     }
 
-    for (const repository of repositories) {
-      if (this.doesRepositoryMatchUrl(repository, headUrl)) {
-        return repository
-      }
+    const headMatch = findRepositoryByUrl(repositories, headUrl)
+    if (
+      headMatch !== undefined &&
+      isRepositoryWithGitHubRepository(headMatch)
+    ) {
+      return headMatch
     }
 
-    for (const repository of repositories) {
-      if (this.doesRepositoryMatchUrl(repository, baseUrl)) {
-        return repository
-      }
+    const baseMatch = findRepositoryByUrl(repositories, baseUrl)
+    if (
+      baseMatch !== undefined &&
+      isRepositoryWithGitHubRepository(baseMatch)
+    ) {
+      return baseMatch
     }
 
     return null
@@ -1788,20 +1793,8 @@ export class Dispatcher {
     repo: Repository | CloningRepository,
     url: string
   ): repo is RepositoryWithGitHubRepository {
-    if (repo instanceof Repository && isRepositoryWithGitHubRepository(repo)) {
-      const originRepoUrl = repo.gitHubRepository.htmlURL
-      const upstreamRepoUrl = repo.gitHubRepository.parent?.htmlURL ?? null
-
-      if (originRepoUrl !== null && urlsMatch(originRepoUrl, url)) {
-        return true
-      }
-
-      if (upstreamRepoUrl !== null && urlsMatch(upstreamRepoUrl, url)) {
-        return true
-      }
-    }
-
-    return false
+    const matchType = getRepositoryMatchType(repo, url)
+    return matchType !== 'none' && isRepositoryWithGitHubRepository(repo)
   }
 
   private async openRepositoryFromUrl(action: IOpenRepositoryFromURLAction) {
@@ -2065,9 +2058,7 @@ export class Dispatcher {
   private async openOrCloneRepository(url: string): Promise<Repository | null> {
     const state = this.appStore.getState()
     const repositories = state.repositories
-    const existingRepository = repositories.find(r =>
-      this.doesRepositoryMatchUrl(r, url)
-    )
+    const existingRepository = findRepositoryByUrl(repositories, url)
 
     if (existingRepository) {
       return await this.selectRepository(existingRepository)
