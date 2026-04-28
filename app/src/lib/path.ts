@@ -66,12 +66,7 @@ async function _resolveWithin(
   const resolved = resolve(normalizedRoot, normalizedRelative)
 
   const realRoot = await realpath(normalizedRoot)
-  let realResolved: string
-  try {
-    realResolved = await realpath(resolved)
-  } catch {
-    return null
-  }
+  const realResolved = await realpath(resolved)
 
   return realResolved.startsWith(realRoot) ? resolved : null
 }

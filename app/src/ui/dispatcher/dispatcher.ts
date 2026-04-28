@@ -45,8 +45,7 @@ import {
 } from '../../lib/parse-app-url'
 import {
   matchExistingRepository,
-  findRepositoryByUrl,
-  getRepositoryMatchType,
+  urlsMatch,
 } from '../../lib/repository-matching'
 import { Shell } from '../../lib/shells'
 import { ILaunchStats, StatsStore } from '../../lib/stats'
@@ -61,7 +60,7 @@ import { getTipSha } from '../../lib/tip'
 import { Account } from '../../models/account'
 import { AppMenu, ExecutableMenuItem } from '../../models/app-menu'
 import { Author, UnknownAuthor } from '../../models/author'
-import { Branch, IAheadBehind } from '../../models/branch'
+import { Branch, BranchType, IAheadBehind } from '../../models/branch'
 import { BranchesTab } from '../../models/branches-tab'
 import { CloneRepositoryTab } from '../../models/clone-repository-tab'
 import { CloningRepository } from '../../models/cloning-repository'
@@ -1770,20 +1769,16 @@ export class Dispatcher {
       return null
     }
 
-    const headMatch = findRepositoryByUrl(repositories, headUrl)
-    if (
-      headMatch !== undefined &&
-      isRepositoryWithGitHubRepository(headMatch)
-    ) {
-      return headMatch
+    for (const repository of repositories) {
+      if (this.doesRepositoryMatchUrl(repository, headUrl)) {
+        return repository
+      }
     }
 
-    const baseMatch = findRepositoryByUrl(repositories, baseUrl)
-    if (
-      baseMatch !== undefined &&
-      isRepositoryWithGitHubRepository(baseMatch)
-    ) {
-      return baseMatch
+    for (const repository of repositories) {
+      if (this.doesRepositoryMatchUrl(repository, baseUrl)) {
+        return repository
+      }
     }
 
     return null
@@ -1793,8 +1788,20 @@ export class Dispatcher {
     repo: Repository | CloningRepository,
     url: string
   ): repo is RepositoryWithGitHubRepository {
-    const matchType = getRepositoryMatchType(repo, url)
-    return matchType !== 'none' && isRepositoryWithGitHubRepository(repo)
+    if (repo instanceof Repository && isRepositoryWithGitHubRepository(repo)) {
+      const originRepoUrl = repo.gitHubRepository.htmlURL
+      const upstreamRepoUrl = repo.gitHubRepository.parent?.htmlURL ?? null
+
+      if (originRepoUrl !== null && urlsMatch(originRepoUrl, url)) {
+        return true
+      }
+
+      if (upstreamRepoUrl !== null && urlsMatch(upstreamRepoUrl, url)) {
+        return true
+      }
+    }
+
+    return false
   }
 
   private async openRepositoryFromUrl(action: IOpenRepositoryFromURLAction) {
@@ -1850,7 +1857,52 @@ export class Dispatcher {
     // the checkout will be successful. This operation could be a no-op.
     await this.appStore._fetch(repository, FetchType.UserInitiatedTask)
 
-    await this.checkoutLocalBranch(repository, branchName)
+    const state = this.repositoryStateManager.get(repository)
+    const { branchesState, changesState } = state
+
+    // Check if there are uncommitted changes in the working directory
+    const hasUncommittedChanges = changesState.workingDirectory.files.length > 0
+
+    // Find the branch (local or remote)
+    const allBranches = branchesState.allBranches
+    const localBranch = allBranches.find(
+      b => b.nameWithoutRemote === branchName && b.type === BranchType.Local
+    )
+    const remoteBranch = allBranches.find(
+      b => b.nameWithoutRemote === branchName && b.type === BranchType.Remote
+    )
+
+    const branchExists = localBranch !== undefined || remoteBranch !== undefined
+
+    // If branch doesn't exist, maintain the original behavior (do nothing)
+    if (!branchExists) {
+      return repository
+    }
+
+    // If there are uncommitted changes, don't switch branches to avoid data loss
+    if (hasUncommittedChanges) {
+      log.info(
+        `[openBranchNameFromUrl] Not switching to branch '${branchName}' because there are uncommitted changes`
+      )
+      return repository
+    }
+
+    // Check if we're already on the target branch
+    const { tip } = branchesState
+    if (tip.kind === TipState.Valid) {
+      if (tip.branch.nameWithoutRemote === branchName) {
+        return repository
+      }
+    }
+
+    // Switch to the branch
+    if (localBranch !== undefined) {
+      await this.checkoutBranch(repository, localBranch)
+    } else if (remoteBranch !== undefined) {
+      // Create a local branch from the remote branch and check it out
+      // Use the remote branch's ref as the start point
+      await this.createBranch(repository, branchName, remoteBranch.ref, false)
+    }
 
     return repository
   }
@@ -2028,37 +2080,12 @@ export class Dispatcher {
     return this.appStore._setShell(shell)
   }
 
-  private async checkoutLocalBranch(repository: Repository, branch: string) {
-    let shouldCheckoutBranch = true
-
-    const state = this.repositoryStateManager.get(repository)
-    const branches = state.branchesState.allBranches
-
-    const { tip } = state.branchesState
-
-    if (tip.kind === TipState.Valid) {
-      shouldCheckoutBranch = tip.branch.nameWithoutRemote !== branch
-    }
-
-    const localBranch = branches.find(b => b.nameWithoutRemote === branch)
-
-    // N.B: This looks weird, and it is. _checkoutBranch used
-    // to behave this way (silently ignoring checkout) when given
-    // a branch name string that does not correspond to a local branch
-    // in the git store. When rewriting _checkoutBranch
-    // to remove the support for string branch names the behavior
-    // was moved up to this method to not alter the current behavior.
-    //
-    // https://youtu.be/IjmtVKOAHPM
-    if (shouldCheckoutBranch && localBranch !== undefined) {
-      await this.checkoutBranch(repository, localBranch)
-    }
-  }
-
   private async openOrCloneRepository(url: string): Promise<Repository | null> {
     const state = this.appStore.getState()
     const repositories = state.repositories
-    const existingRepository = findRepositoryByUrl(repositories, url)
+    const existingRepository = repositories.find(r =>
+      this.doesRepositoryMatchUrl(r, url)
+    )
 
     if (existingRepository) {
       return await this.selectRepository(existingRepository)
