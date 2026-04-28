@@ -14,6 +14,7 @@ import * as Fs from 'fs'
 import { AppWindow } from './app-window'
 import { buildDefaultMenu, getAllMenuItems } from './menu'
 import { shellNeedsPatching, updateEnvironmentForProcess } from '../lib/shell'
+import { parseAppURL } from '../lib/parse-app-url'
 import {
   handleSquirrelEvent,
   installWindowsCLI,
@@ -50,8 +51,6 @@ import {
 import { initializeDesktopNotifications } from './notifications'
 import parseCommandLineArgs from 'minimist'
 import { CLIAction } from '../lib/cli-action'
-import { DeferredActionQueue } from './deferred-action-queue'
-import { handleAppURL } from './url-action-handler'
 
 app.setAppLogsPath()
 enableSourceMaps()
@@ -64,7 +63,8 @@ let preventQuit = false
 let readyTime: number | null = null
 
 type OnDidLoadFn = (window: AppWindow) => void
-const deferredActionQueue = new DeferredActionQueue<AppWindow>()
+/** See the `onDidLoad` function. */
+let onDidLoadFns: Array<OnDidLoadFn> | null = []
 
 function handleUncaughtException(error: Error) {
   preventQuit = true
@@ -155,6 +155,17 @@ if (!handlingSquirrelEvent) {
 }
 
 initializeDesktopNotifications()
+
+function handleAppURL(url: string) {
+  log.info('Processing protocol url')
+  const action = parseAppURL(url)
+  onDidLoad(window => {
+    // This manual focus call _shouldn't_ be necessary, but is for Chrome on
+    // macOS. See https://github.com/desktop/desktop/issues/973.
+    window.focus()
+    window.sendURLAction(action)
+  })
+}
 
 let isDuplicateInstance = false
 // If we're handling a Squirrel event we don't want to enforce single instance.
@@ -784,11 +795,11 @@ function createWindow() {
       rendererReadyTime: window.rendererReadyTime!,
     })
 
-    deferredActionQueue.setReady(window)
-    urlActionManager.setReady({
-      sendURLAction: action => window.sendURLAction(action),
-      focusWindow: () => window.focus(),
-    })
+    const fns = onDidLoadFns!
+    onDidLoadFns = null
+    for (const fn of fns) {
+      fn(window)
+    }
   })
 
   window.load()
@@ -801,5 +812,11 @@ function createWindow() {
  * window has already been loaded, the function will be called immediately.
  */
 function onDidLoad(fn: OnDidLoadFn) {
-  deferredActionQueue.enqueue(fn)
+  if (onDidLoadFns) {
+    onDidLoadFns.push(fn)
+  } else {
+    if (mainWindow) {
+      fn(mainWindow)
+    }
+  }
 }
