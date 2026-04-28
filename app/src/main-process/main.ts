@@ -14,7 +14,6 @@ import * as Fs from 'fs'
 import { AppWindow } from './app-window'
 import { buildDefaultMenu, getAllMenuItems } from './menu'
 import { shellNeedsPatching, updateEnvironmentForProcess } from '../lib/shell'
-import { handleAppURL, urlActionQueue } from '../lib/url-entry'
 import {
   handleSquirrelEvent,
   installWindowsCLI,
@@ -51,6 +50,8 @@ import {
 import { initializeDesktopNotifications } from './notifications'
 import parseCommandLineArgs from 'minimist'
 import { CLIAction } from '../lib/cli-action'
+import { DeferredActionQueue } from './deferred-action-queue'
+import { handleAppURL } from './url-action-handler'
 
 app.setAppLogsPath()
 enableSourceMaps()
@@ -63,8 +64,7 @@ let preventQuit = false
 let readyTime: number | null = null
 
 type OnDidLoadFn = (window: AppWindow) => void
-/** See the `onDidLoad` function. */
-let onDidLoadFns: Array<OnDidLoadFn> | null = []
+const deferredActionQueue = new DeferredActionQueue<AppWindow>()
 
 function handleUncaughtException(error: Error) {
   preventQuit = true
@@ -194,7 +194,7 @@ app.on('will-finish-launching', () => {
   // macOS only
   app.on('open-url', (event, url) => {
     event.preventDefault()
-    handleAppURL(url, msg => log.info(msg))
+    handleAppURL(url)
   })
 })
 
@@ -259,7 +259,7 @@ async function handleCommandLineArguments(argv: string[]) {
     })
 
     if (matchingUrl) {
-      handleAppURL(matchingUrl, msg => log.info(msg))
+      handleAppURL(matchingUrl)
     } else {
       log.error(`Encountered --protocol-launcher without app url`)
     }
@@ -784,18 +784,11 @@ function createWindow() {
       rendererReadyTime: window.rendererReadyTime!,
     })
 
-    urlActionQueue.setSender(action => {
-      window.focus()
-      window.sendURLAction(action)
+    deferredActionQueue.setReady(window)
+    urlActionManager.setReady({
+      sendURLAction: action => window.sendURLAction(action),
+      focusWindow: () => window.focus(),
     })
-
-    const fns = onDidLoadFns!
-    onDidLoadFns = null
-    for (const fn of fns) {
-      fn(window)
-    }
-
-    urlActionQueue.flush()
   })
 
   window.load()
@@ -808,11 +801,5 @@ function createWindow() {
  * window has already been loaded, the function will be called immediately.
  */
 function onDidLoad(fn: OnDidLoadFn) {
-  if (onDidLoadFns) {
-    onDidLoadFns.push(fn)
-  } else {
-    if (mainWindow) {
-      fn(mainWindow)
-    }
-  }
+  deferredActionQueue.enqueue(fn)
 }
