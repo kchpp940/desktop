@@ -108,7 +108,6 @@ import { MergeTreeResult } from '../../models/merge'
 import { UncommittedChangesStrategy } from '../../models/uncommitted-changes-strategy'
 import { IStashEntry } from '../../models/stash-entry'
 import { WorkflowPreferences } from '../../models/workflow-preferences'
-import { resolveWithin } from '../../lib/path'
 import { CherryPickResult } from '../../lib/git/cherry-pick'
 import { sleep } from '../../lib/promise'
 import { DragElement, DragType } from '../../models/drag-drop'
@@ -128,9 +127,16 @@ import { UnreachableCommitsTab } from '../history/unreachable-commits-dialog'
 import { sendNonFatalException } from '../../lib/helpers/non-fatal-exception'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { ICustomIntegration } from '../../lib/custom-integration'
-import { isAbsolute } from 'path'
 import { CLIAction } from '../../lib/cli-action'
 import { BypassReasonType } from '../secret-scanning/bypass-push-protection-dialog'
+import {
+  openRepositoryFromUrl as openRepositoryFromUrlHandler,
+  IOpenInDesktopHandlerContext,
+} from '../../lib/open-in-desktop-handler'
+import {
+  handleFilepath,
+  IFilepathHandlerContext,
+} from '../../lib/filepath-handler'
 
 /**
  * An error handler function.
@@ -1804,39 +1810,39 @@ export class Dispatcher {
     return false
   }
 
+  private getOpenInDesktopContext(): IOpenInDesktopHandlerContext {
+    return {
+      handlePullRequest: (url: string, pr: string) =>
+        this.openPullRequestFromUrl(url, pr),
+      handleBranch: (url: string, branch: string) =>
+        this.openBranchNameFromUrl(url, branch),
+      handleOpenOrClone: (url: string) => this.openOrCloneRepository(url),
+      handleFilepath: (repository: Repository, filepath: string) =>
+        this.handleFilepathForRepository(repository, filepath),
+    }
+  }
+
+  private getFilepathHandlerContext(): IFilepathHandlerContext {
+    return {
+      showItemInFolder: (path: string) => shell.showItemInFolder(path),
+      logError: (message: string) => log.error(message),
+    }
+  }
+
+  private async handleFilepathForRepository(
+    repository: Repository,
+    filepath: string
+  ): Promise<void> {
+    await handleFilepath(
+      repository.path,
+      filepath,
+      this.getFilepathHandlerContext()
+    )
+  }
+
   private async openRepositoryFromUrl(action: IOpenRepositoryFromURLAction) {
-    const { url, pr, branch, filepath } = action
-
-    let repository: Repository | null
-
-    if (pr !== null) {
-      repository = await this.openPullRequestFromUrl(url, pr)
-    } else if (branch !== null) {
-      repository = await this.openBranchNameFromUrl(url, branch)
-    } else {
-      repository = await this.openOrCloneRepository(url)
-    }
-
-    if (repository === null) {
-      return
-    }
-
-    if (filepath !== null) {
-      if (isAbsolute(filepath)) {
-        log.error(`Refusing to open absolute path: ${filepath}`)
-        return
-      }
-
-      const resolved = await resolveWithin(repository.path, filepath)
-
-      if (resolved !== null) {
-        shell.showItemInFolder(resolved)
-      } else {
-        log.error(
-          `Prevented attempt to open path outside of the repository root: ${filepath}`
-        )
-      }
-    }
+    const context = this.getOpenInDesktopContext()
+    await openRepositoryFromUrlHandler(action, context)
   }
 
   private async openBranchNameFromUrl(

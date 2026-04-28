@@ -14,7 +14,7 @@ import * as Fs from 'fs'
 import { AppWindow } from './app-window'
 import { buildDefaultMenu, getAllMenuItems } from './menu'
 import { shellNeedsPatching, updateEnvironmentForProcess } from '../lib/shell'
-import { parseAppURL } from '../lib/parse-app-url'
+import { handleAppURL, urlActionQueue } from '../lib/url-entry'
 import {
   handleSquirrelEvent,
   installWindowsCLI,
@@ -156,17 +156,6 @@ if (!handlingSquirrelEvent) {
 
 initializeDesktopNotifications()
 
-function handleAppURL(url: string) {
-  log.info('Processing protocol url')
-  const action = parseAppURL(url)
-  onDidLoad(window => {
-    // This manual focus call _shouldn't_ be necessary, but is for Chrome on
-    // macOS. See https://github.com/desktop/desktop/issues/973.
-    window.focus()
-    window.sendURLAction(action)
-  })
-}
-
 let isDuplicateInstance = false
 // If we're handling a Squirrel event we don't want to enforce single instance.
 // We want to let the updated instance launch and do its work. It will then quit
@@ -205,7 +194,7 @@ app.on('will-finish-launching', () => {
   // macOS only
   app.on('open-url', (event, url) => {
     event.preventDefault()
-    handleAppURL(url)
+    handleAppURL(url, msg => log.info(msg))
   })
 })
 
@@ -270,7 +259,7 @@ async function handleCommandLineArguments(argv: string[]) {
     })
 
     if (matchingUrl) {
-      handleAppURL(matchingUrl)
+      handleAppURL(matchingUrl, msg => log.info(msg))
     } else {
       log.error(`Encountered --protocol-launcher without app url`)
     }
@@ -795,11 +784,18 @@ function createWindow() {
       rendererReadyTime: window.rendererReadyTime!,
     })
 
+    urlActionQueue.setSender(action => {
+      window.focus()
+      window.sendURLAction(action)
+    })
+
     const fns = onDidLoadFns!
     onDidLoadFns = null
     for (const fn of fns) {
       fn(window)
     }
+
+    urlActionQueue.flush()
   })
 
   window.load()
